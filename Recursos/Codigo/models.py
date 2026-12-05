@@ -447,14 +447,46 @@ def marcar_fatura_paga(cartao_id, ano_mes, valor_pago=None):
             WHERE cartao_id = ? AND mes_inicio = ? AND entrada_paga = 0;
         """, (cartao_id, ano_mes))
         cursor.execute("""
-            INSERT INTO recorrentes_status_mes
-                (recorrente_id, ano_mes, ativo, pago, metodo_pagamento_pago)
-            SELECT id, ?, 1, 1, 'Pagamento da fatura'
-            FROM gastos_recorrentes
-            WHERE cartao_id = ?
-            ON CONFLICT(recorrente_id, ano_mes) DO UPDATE SET
-                pago = 1, metodo_pagamento_pago = excluded.metodo_pagamento_pago;
+            SELECT r.id, r.descricao, r.valor_mensal, r.categoria, r.dia_cobranca,
+                   s.lancamento_id, s.cartao_id_pago
+            FROM gastos_recorrentes r
+            LEFT JOIN recorrentes_status_mes s
+                ON s.recorrente_id = r.id AND s.ano_mes = ?
+            WHERE r.cartao_id = ?
+              AND COALESCE(s.ativo, r.ativo_padrao) = 1
+              AND COALESCE(s.pago, 0) = 0;
         """, (ano_mes, cartao_id))
+        recorrentes_pendentes = cursor.fetchall()
+        ano, mes = (int(parte) for parte in ano_mes.split("-"))
+        for recorrente in recorrentes_pendentes:
+            lancamento_id = recorrente["lancamento_id"]
+            cartao_usado = recorrente["cartao_id_pago"] or cartao_id
+            if not lancamento_id:
+                dia = min(
+                    int(recorrente["dia_cobranca"] or 1),
+                    calendar.monthrange(ano, mes)[1],
+                )
+                data_cobranca = date(ano, mes, dia).isoformat()
+                lancamento_id, cartao_usado = _inserir_lancamento(
+                    cursor,
+                    data_cobranca,
+                    recorrente["descricao"],
+                    recorrente["categoria"],
+                    float(recorrente["valor_mensal"]),
+                    f"Pagamento recorrente de {ano_mes} (cadastro #{recorrente['id']}).",
+                    "Cartão de Crédito",
+                    cartao_id,
+                )
+            cursor.execute("""
+                INSERT INTO recorrentes_status_mes (
+                    recorrente_id, ano_mes, ativo, pago, metodo_pagamento_pago,
+                    cartao_id_pago, lancamento_id
+                ) VALUES (?, ?, 1, 1, 'Pagamento da fatura', ?, ?)
+                ON CONFLICT(recorrente_id, ano_mes) DO UPDATE SET
+                    pago = 1, metodo_pagamento_pago = excluded.metodo_pagamento_pago,
+                    cartao_id_pago = excluded.cartao_id_pago,
+                    lancamento_id = excluded.lancamento_id;
+            """, (recorrente["id"], ano_mes, cartao_usado, lancamento_id))
         conn.commit()
     except Exception:
         conn.rollback()
@@ -1840,7 +1872,7 @@ def get_pagamentos_recorrentes_pendentes(data_limite=None):
         FROM gastos_recorrentes r
         LEFT JOIN cartoes ct ON r.cartao_id = ct.id
         LEFT JOIN limites_categoria lim ON r.categoria = lim.categoria
-        WHERE substr(r.created_at, 1, 7) <= ?
+        WHERE COALESCE(r.mes_inicio, substr(r.created_at, 1, 7)) <= ?
         ORDER BY r.dia_cobranca ASC, r.descricao ASC;
     """, (limite_ano_mes,))
     recorrentes = [dict(row) for row in cursor.fetchall()]

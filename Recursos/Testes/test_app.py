@@ -2088,6 +2088,50 @@ class TestSmartFinance(unittest.TestCase):
                 models.marcar_fatura_paga(cartao_id, mes_fatura, 100)
                 self.assertEqual(models.get_cartoes()[0]["limite_comprometido"], 0)
 
+    def test_quitar_fatura_registra_recorrencia_no_resumo_anual(self):
+        hoje = date.today()
+        ano_mes = hoje.strftime("%Y-%m")
+        conn = database.get_db_connection()
+        cartao_id = conn.execute(
+            "SELECT id FROM cartoes LIMIT 1;"
+        ).fetchone()["id"]
+        conn.close()
+        models.add_gasto_recorrente(
+            "Academia teste", 125, "Saúde", 5,
+            "Cartão de Crédito", cartao_id, ano_mes,
+        )
+
+        models.marcar_fatura_paga(cartao_id, ano_mes, 50)
+        conn = database.get_db_connection()
+        self.assertEqual(
+            conn.execute(
+                "SELECT COUNT(*) FROM lancamentos WHERE descricao = 'Academia teste';"
+            ).fetchone()[0],
+            0,
+        )
+        conn.close()
+
+        models.marcar_fatura_paga(cartao_id, ano_mes, 75)
+        conn = database.get_db_connection()
+        recorrencia = conn.execute("""
+            SELECT s.pago, s.lancamento_id, l.cartao_id, l.valor
+            FROM recorrentes_status_mes s
+            JOIN gastos_recorrentes r ON r.id = s.recorrente_id
+            JOIN lancamentos l ON l.id = s.lancamento_id
+            WHERE r.descricao = 'Academia teste' AND s.ano_mes = ?;
+        """, (ano_mes,)).fetchone()
+        conn.close()
+
+        self.assertEqual(recorrencia["pago"], 1)
+        self.assertIsNotNone(recorrencia["lancamento_id"])
+        self.assertEqual(recorrencia["cartao_id"], cartao_id)
+        self.assertEqual(recorrencia["valor"], 125)
+        saude = next(
+            categoria for categoria in models.get_visao_anual(hoje.year)["tabela"]
+            if categoria["categoria"] == "Saúde"
+        )
+        self.assertEqual(saude["meses"][hoje.month - 1], 125)
+
     def test_limite_reserva_proxima_cobranca_recorrente_apos_fatura_atual_paga(self):
         with tempfile.TemporaryDirectory() as pasta:
             with patch.object(database, "DB_PATH", os.path.join(pasta, "finance.db")):

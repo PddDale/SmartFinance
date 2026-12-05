@@ -30,11 +30,14 @@ from flask import (
 from jinja2 import pass_context
 from werkzeug.exceptions import RequestEntityTooLarge
 
+class _FallbackTkinterError(ImportError):
+    """Fallback used when Tkinter is not available in the runtime."""
+
+TkinterError: type[BaseException]
 try:
     from tkinter import TclError as TkinterError
 except ImportError:
-    class TkinterError(ImportError):
-        """Fallback used when Tkinter is not available in the runtime."""
+    TkinterError = _FallbackTkinterError
 
 if __package__:
     from . import backup as backup_tools, database, models
